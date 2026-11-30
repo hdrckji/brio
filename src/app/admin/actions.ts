@@ -27,14 +27,14 @@ const LOGIN_MAX_GLOBAL = 100;
 export async function login(_prev: FormState, formData: FormData): Promise<FormState> {
   if (!process.env.ADMIN_PASSWORD) return { error: "ADMIN_PASSWORD n'est pas configuré sur le serveur." };
   const ipKey = `login:ip:${await clientIp()}`;
-  const wait = Math.max(retryAfter(ipKey, LOGIN_MAX_PER_IP), retryAfter("login:global", LOGIN_MAX_GLOBAL));
+  const wait = Math.max(await retryAfter(ipKey, LOGIN_MAX_PER_IP), await retryAfter("login:global", LOGIN_MAX_GLOBAL));
   if (wait > 0) return { error: `Trop de tentatives. Réessayez dans ${waitLabel(wait)}.` };
   if (!checkPassword(String(formData.get("password") ?? ""))) {
-    record(ipKey, LOGIN_WINDOW_MS);
-    record("login:global", LOGIN_WINDOW_MS);
+    await record(ipKey, LOGIN_WINDOW_MS);
+    await record("login:global", LOGIN_WINDOW_MS);
     return { error: "Mot de passe incorrect." };
   }
-  reset(ipKey);
+  await reset(ipKey);
   await createSession();
   redirect("/admin");
 }
