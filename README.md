@@ -6,7 +6,7 @@ Site de commande en ligne pour une boulangerie : peu de références, **aucune l
 
 **Côté client**
 - Catalogue et panier (conservé dans le navigateur)
-- Choix du créneau dans la liste de tous les créneaux, jour par jour, avec le point de retrait à côté (capacité limitée par créneau)
+- Choix du jour, puis du créneau à côté de son point de retrait (capacité limitée par créneau)
 - Délai minimum avant retrait (24 h par défaut, modifiable)
 - Paiement par carte (Stripe Checkout), par virement (IBAN et référence affichés) ou en espèces au retrait
 - Page de suivi de commande, emails de confirmation et rappel la veille du retrait
@@ -35,6 +35,19 @@ npm run dev
 
 Back-office : http://localhost:3000/admin (mot de passe = `ADMIN_PASSWORD`).
 
+## Tests
+
+```bash
+createdb brio_test        # une fois : base réservée aux tests
+npm test                  # ou npm run test:watch
+npm run typecheck
+npm run lint
+```
+
+Les tests (Vitest, dossier `tests/`) tournent sur une vraie base PostgreSQL, `TEST_DATABASE_URL`, qu'ils migrent puis **vident avant chaque test** : son nom doit contenir « test », et ce n'est jamais celle de `DATABASE_URL`. Ils couvrent la création de commande (prix recalculés, refus, capacité des créneaux y compris sous commandes simultanées), les paiements, le rappel de la veille, les fuseaux et changements d'heure, les limites de débit, la session admin, l'export CSV et le contrôle des photos. Aucun email ne part et Stripe n'est pas appelé.
+
+La CI GitHub (`.github/workflows/ci.yml`) lance lint, types, tests et build à chaque push sur `main` et sur chaque pull request. Pour que Railway attende son résultat avant de déployer : service web → Settings → « Wait for CI ».
+
 ## Déploiement (Railway)
 
 1. Un service **PostgreSQL** et un service pour ce dépôt GitHub.
@@ -45,15 +58,19 @@ Back-office : http://localhost:3000/admin (mot de passe = `ADMIN_PASSWORD`).
 - Mettre `STRIPE_SECRET_KEY`.
 - Créer un webhook vers `https://<domaine>/api/stripe/webhook` avec les événements `checkout.session.completed`, `checkout.session.async_payment_succeeded` et `checkout.session.expired`, puis mettre `STRIPE_WEBHOOK_SECRET`.
 - Une commande par carte bloque son créneau 40 minutes ; elle est annulée automatiquement si elle n'est pas payée.
+- Annuler dans l'admin une commande payée par carte ne rembourse pas le client : le remboursement se fait dans le tableau de bord Stripe.
 
 ### Emails
 N'importe quel SMTP fonctionne (Gmail avec un mot de passe d'application, OVH, Brevo, Resend SMTP…). Sans configuration SMTP, les emails sont seulement écrits dans les logs.
 
-Le rappel de la veille est envoyé par le serveur lui-même (`src/instrumentation.ts`, vérification toutes les 10 minutes) : le service doit donc rester allumé en permanence, sans mise en veille. Chaque commande n'est rappelée qu'une fois, et un envoi en échec est retenté au passage suivant.
+Le rappel de la veille est envoyé par le serveur lui-même (`src/instrumentation.ts`, vérification toutes les 10 minutes) : le service doit donc rester allumé, sans mise en veille (option « Serverless » de Railway désactivée). Un arrêt court est sans conséquence : au redémarrage, les rappels dus le jour même partent dans la minute. Chaque commande n'est rappelée qu'une fois, même avec plusieurs instances, et un envoi en échec est retenté au passage suivant.
+
+### Sauvegardes
+Toutes les données sont dans PostgreSQL, photos produit comprises. Activer une sauvegarde planifiée du volume : service Postgres → onglet Backups → planification quotidienne. Avant une opération risquée, une sauvegarde manuelle se lance au même endroit.
 
 ## Sécurité
 
 - Chaque page et chaque action de `/admin` appelle `requireAdmin()` avant de lire des données, et `src/proxy.ts` bloque `/admin/*` en amont. Toute nouvelle page admin doit faire de même : le contrôle du layout seul ne protège pas les données de la page.
 - `SESSION_SECRET` doit être défini en production (longue chaîne aléatoire). Le changer déconnecte toutes les sessions admin.
-- Connexion admin : 5 essais ratés par adresse IP par quart d'heure. Commandes : 8 par adresse IP par 10 minutes, 5 par adresse email par heure. Les compteurs sont en mémoire (une seule instance) et se basent sur l'en-tête `X-Real-IP` posé par Railway.
+- Connexion admin : 5 essais ratés par adresse IP par quart d'heure. Commandes : 8 par adresse IP par 10 minutes, 5 par adresse email par heure. Les compteurs sont en base (table `RateLimit`) : ils survivent aux redéploiements et valent pour toutes les instances. Les clés sont hachées (ni IP ni email en clair) et se basent sur l'en-tête `X-Real-IP` posé par Railway.
 - Photos produit : JPG, PNG, WebP, GIF ou AVIF uniquement, reconnus d'après le contenu du fichier.
