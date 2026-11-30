@@ -15,6 +15,14 @@ export function formatDate(d: Date) {
   }).format(d);
 }
 
+/** Jour abrégé pour les pastilles du panier : « mer. » et « 2 déc. ». */
+export function formatDayShort(d: Date) {
+  return {
+    weekday: new Intl.DateTimeFormat("fr-FR", { timeZone: TIMEZONE, weekday: "short" }).format(d),
+    date: new Intl.DateTimeFormat("fr-FR", { timeZone: TIMEZONE, day: "numeric", month: "short" }).format(d),
+  };
+}
+
 export function formatTime(d: Date) {
   return new Intl.DateTimeFormat("fr-FR", {
     timeZone: TIMEZONE,

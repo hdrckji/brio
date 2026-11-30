@@ -2,7 +2,7 @@ import "server-only";
 import { randomInt } from "node:crypto";
 import { db } from "./db";
 import { fullOrderInclude, sendOrderConfirmation, sendPaymentReceived } from "./emails";
-import { dayKey, formatDate, formatTime } from "./format";
+import { dayKey, formatDate, formatDayShort, formatTime } from "./format";
 import { getSettings } from "./settings";
 
 /** Durée pendant laquelle une commande Stripe non payée bloque une place. */
@@ -52,6 +52,7 @@ export async function getBookableSlots() {
       id: s.id,
       day: dayKey(s.startsAt),
       dayLabel: formatDate(s.startsAt),
+      dayShort: formatDayShort(s.startsAt),
       timeLabel: `${formatTime(s.startsAt)} – ${formatTime(s.endsAt)}`,
       remaining: Math.max(0, s.capacity - s._count.orders),
     })),
@@ -69,6 +70,22 @@ export type CreateOrderInput = {
 };
 
 export class OrderError extends Error {}
+
+/** Nombre d'essais d'une commande quand plusieurs clients visent le même créneau au même instant. */
+const PLACE_ATTEMPTS = 4;
+
+/**
+ * Conflit entre deux transactions sérialisables (Postgres 40001).
+ * Prisma l'annonce avec le code P2034 ; avec l'adaptateur pg, l'erreur du pilote arrive telle quelle.
+ */
+export function isSerializationConflict(err: unknown) {
+  for (let e: unknown = err, depth = 0; typeof e === "object" && e !== null && depth < 4; depth++) {
+    const o = e as { code?: unknown; originalCode?: unknown; kind?: unknown; cause?: unknown };
+    if (o.code === "P2034" || o.code === "40001" || o.originalCode === "40001" || o.kind === "TransactionWriteConflict") return true;
+    e = o.cause;
+  }
+  return false;
+}
 
 export async function createOrder(input: CreateOrderInput) {
   await releaseAbandonedOrders();
@@ -118,39 +135,53 @@ export async function createOrder(input: CreateOrderInput) {
   const minStart = new Date(Date.now() + Number(settings.leadTimeHours || 24) * 3_600_000);
 
   // Transaction sérialisable : deux clients ne peuvent pas prendre la dernière place en même temps.
-  const order = await db.$transaction(
-    async (tx) => {
-      const slot = await tx.pickupSlot.findUnique({
-        where: { id: input.pickupSlotId },
-        include: { pickupPoint: true },
-      });
-      if (!slot || !slot.active || !slot.pickupPoint.active)
-        throw new OrderError("Ce créneau de retrait n'est pas disponible.");
-      if (slot.startsAt < minStart)
-        throw new OrderError(`Les commandes doivent être passées au moins ${settings.leadTimeHours} h avant le retrait.`);
-      const taken = await tx.order.count({
-        where: { pickupSlotId: slot.id, status: { in: [...ACTIVE_STATUSES] } },
-      });
-      if (taken >= slot.capacity) throw new OrderError("Ce créneau est complet, merci d'en choisir un autre.");
+  // Quand deux commandes se croisent, Postgres en refuse une : on la rejoue, elle voit alors l'état à jour
+  // (créneau complet ou encore libre).
+  const place = () =>
+    db.$transaction(
+      async (tx) => {
+        const slot = await tx.pickupSlot.findUnique({
+          where: { id: input.pickupSlotId },
+          include: { pickupPoint: true },
+        });
+        if (!slot || !slot.active || !slot.pickupPoint.active)
+          throw new OrderError("Ce créneau de retrait n'est pas disponible.");
+        if (slot.startsAt < minStart)
+          throw new OrderError(`Les commandes doivent être passées au moins ${settings.leadTimeHours} h avant le retrait.`);
+        const taken = await tx.order.count({
+          where: { pickupSlotId: slot.id, status: { in: [...ACTIVE_STATUSES] } },
+        });
+        if (taken >= slot.capacity) throw new OrderError("Ce créneau est complet, merci d'en choisir un autre.");
 
-      return tx.order.create({
-        data: {
-          reference: generateReference(),
-          customerName: input.customerName,
-          email: input.email,
-          phone: input.phone,
-          note: input.note,
-          pickupSlotId: slot.id,
-          paymentMethod: input.paymentMethod,
-          status: input.paymentMethod === "STRIPE" ? "AWAITING_PAYMENT" : "CONFIRMED",
-          totalCents,
-          items: { create: items },
-        },
-        include: fullOrderInclude,
-      });
-    },
-    { isolationLevel: "Serializable" },
-  );
+        return tx.order.create({
+          data: {
+            reference: generateReference(),
+            customerName: input.customerName,
+            email: input.email,
+            phone: input.phone,
+            note: input.note,
+            pickupSlotId: slot.id,
+            paymentMethod: input.paymentMethod,
+            status: input.paymentMethod === "STRIPE" ? "AWAITING_PAYMENT" : "CONFIRMED",
+            totalCents,
+            items: { create: items },
+          },
+          include: fullOrderInclude,
+        });
+      },
+      { isolationLevel: "Serializable" },
+    );
+
+  let order: Awaited<ReturnType<typeof place>> | undefined;
+  for (let attempt = 1; !order; attempt++) {
+    try {
+      order = await place();
+    } catch (err) {
+      if (!isSerializationConflict(err)) throw err;
+      if (attempt >= PLACE_ATTEMPTS) throw new OrderError("Ce créneau vient d'être très demandé, merci de réessayer.");
+      await new Promise((resolve) => setTimeout(resolve, 20 * attempt + Math.random() * 60));
+    }
+  }
 
   if (order.status === "CONFIRMED") await sendOrderConfirmation(order);
   return order;

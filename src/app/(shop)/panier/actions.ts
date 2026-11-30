@@ -67,17 +67,16 @@ export async function placeOrder(_prev: CheckoutState, formData: FormData): Prom
     ...l,
     key: `commande:${l.scope}:${l.scope === "email" ? parsed.data.email.toLowerCase() : ip}`,
   }));
-  if (limitKeys.some((l) => retryAfter(l.key, l.limit) > 0))
+  const waits = await Promise.all(limitKeys.map((l) => retryAfter(l.key, l.limit)));
+  if (waits.some((w) => w > 0))
     return { error: "Trop de commandes en peu de temps. Merci de réessayer un peu plus tard, ou de nous contacter." };
 
   let order;
   try {
     order = await createOrder(parsed.data);
-    for (const l of limitKeys) record(l.key, l.windowMs);
+    await Promise.all(limitKeys.map((l) => record(l.key, l.windowMs)));
   } catch (err) {
     if (err instanceof OrderError) return { error: err.message };
-    if (typeof err === "object" && err && "code" in err && err.code === "P2034")
-      return { error: "Le créneau vient d'être très demandé, merci de réessayer." };
     console.error(err);
     return { error: "Une erreur est survenue, merci de réessayer." };
   }

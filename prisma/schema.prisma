@@ -125,3 +125,12 @@ model Setting {
   key   String @id
   value String
 }
+
+/// Compteur anti-abus (connexion admin, commandes). La clé est un hachage : ni IP ni email en clair.
+model RateLimit {
+  key     String   @id
+  count   Int
+  resetAt DateTime
+
+  @@index([resetAt])
+}

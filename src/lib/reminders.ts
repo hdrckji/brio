@@ -2,6 +2,7 @@ import "server-only";
 import { db } from "./db";
 import { fullOrderInclude, sendOrderReminder } from "./emails";
 import { dayKey, localToDate } from "./format";
+import { purgeExpiredRateLimits } from "./rate-limit";
 import { getSettings } from "./settings";
 
 /** Minuit (fuseau de la boutique) du jour qui suit celui commençant à `dayStart` ; +36 h pour enjamber un changement d'heure. */
@@ -56,7 +57,10 @@ const globalForReminders = globalThis as unknown as { brioReminderTimer?: Return
 /** Lancé une fois au démarrage du serveur (src/instrumentation.ts). */
 export function startReminderScheduler() {
   if (globalForReminders.brioReminderTimer) return;
-  const tick = () => sendDueReminders().catch((err) => console.error("Rappels de retrait", err));
+  const tick = () => {
+    sendDueReminders().catch((err) => console.error("Rappels de retrait", err));
+    purgeExpiredRateLimits().catch((err) => console.error("Ménage des limites de débit", err));
+  };
   globalForReminders.brioReminderTimer = setInterval(tick, CHECK_EVERY_MS);
   globalForReminders.brioReminderTimer.unref();
   setTimeout(tick, 30_000).unref();
