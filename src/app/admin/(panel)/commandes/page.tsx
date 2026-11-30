@@ -1,42 +1,26 @@
 import Link from "next/link";
 import type { Prisma } from "@/generated/prisma/client";
-import { PaymentBadge, StatusBadge } from "@/components/badges";
+import { ConfirmButton } from "@/components/action-form";
+import { ArchivedBadge, PaymentBadge, StatusBadge } from "@/components/badges";
 import { db } from "@/lib/db";
-import { ORDER_STATUS_LABELS, formatDateTime, formatPrice, itemLabel, localToDate } from "@/lib/format";
+import { ORDER_STATUS_LABELS, formatDateTime, formatPrice, itemLabel } from "@/lib/format";
+import { ORDER_FILTER_KEYS, archivableWhere, archiveScope, orderWhere, readOrderFilters } from "@/lib/order-filters";
 import { releaseAbandonedOrders } from "@/lib/orders";
 import { requireAdmin } from "@/lib/auth";
+import { archivePaidOrders } from "../../actions";
 
 export default async function OrdersPage({ searchParams }: PageProps<"/admin/commandes">) {
   await requireAdmin();
   await releaseAbandonedOrders();
   const sp = await searchParams;
-  const str = (k: string) => (typeof sp[k] === "string" ? (sp[k] as string) : "");
-  const status = str("statut");
-  const point = str("point");
-  const day = str("jour");
-  const q = str("q");
-  const paiement = str("paiement");
+  const filters = readOrderFilters((k) => sp[k]);
+  const { q, statut: status, point, jour: day, paiement, archives } = filters;
+  const scope = archiveScope(filters);
+  const base = orderWhere(filters);
+  const where: Prisma.OrderWhereInput =
+    scope === "all" ? base : { AND: [base, { archivedAt: scope === "archived" ? { not: null } : null }] };
 
-  const where: Prisma.OrderWhereInput = {};
-  if (status && status in ORDER_STATUS_LABELS) where.status = status as keyof typeof ORDER_STATUS_LABELS;
-  else if (status !== "ALL") where.status = { not: "CANCELLED" };
-  const slotFilter: Prisma.PickupSlotWhereInput = {};
-  if (point) slotFilter.pickupPointId = point;
-  if (/^\d{4}-\d{2}-\d{2}$/.test(day)) {
-    const start = localToDate(day, "00:00");
-    slotFilter.startsAt = { gte: start, lt: new Date(start.getTime() + 86_400_000) };
-  }
-  if (Object.keys(slotFilter).length) where.pickupSlot = slotFilter;
-  if (paiement === "TRANSFER_PENDING") Object.assign(where, { paymentMethod: "TRANSFER", paymentStatus: "PENDING" });
-  if (q)
-    where.OR = [
-      { reference: { contains: q, mode: "insensitive" } },
-      { customerName: { contains: q, mode: "insensitive" } },
-      { email: { contains: q, mode: "insensitive" } },
-      { phone: { contains: q } },
-    ];
-
-  const [orders, points] = await Promise.all([
+  const [orders, points, hiddenArchived, archivable] = await Promise.all([
     db.order.findMany({
       where,
       include: { pickupSlot: { include: { pickupPoint: true } }, items: true },
@@ -44,7 +28,10 @@ export default async function OrdersPage({ searchParams }: PageProps<"/admin/com
       take: 500,
     }),
     db.pickupPoint.findMany({ orderBy: { name: "asc" } }),
+    scope === "active" ? db.order.count({ where: { AND: [base, { archivedAt: { not: null } }] } }) : 0,
+    scope === "archived" ? 0 : db.order.count({ where: archivableWhere(filters) }),
   ]);
+  const withArchives = new URLSearchParams(Object.entries({ ...filters, archives: "ALL" }).filter(([, v]) => v)).toString();
 
   return (
     <div className="space-y-4">
@@ -84,9 +71,45 @@ export default async function OrdersPage({ searchParams }: PageProps<"/admin/com
             <option value="TRANSFER_PENDING">Virements en attente</option>
           </select>
         </div>
+        <div>
+          <label className="label">Archives</label>
+          <select className="input" name="archives" defaultValue={archives}>
+            <option value="">Masquer les archivées</option>
+            <option value="1">Archivées seulement</option>
+            <option value="ALL">Toutes</option>
+          </select>
+        </div>
         <button className="btn">Filtrer</button>
         <Link href="/admin/commandes" className="btn-secondary">Réinitialiser</Link>
       </form>
+
+      {(hiddenArchived > 0 || archivable > 0) && (
+        <div className="flex flex-wrap items-center justify-between gap-3 text-sm">
+          <p className="text-chocolat/75">
+            {hiddenArchived > 0 && (
+              <>
+                {hiddenArchived} commande{hiddenArchived > 1 ? "s archivées masquées" : " archivée masquée"}.{" "}
+                <Link href={`/admin/commandes?${withArchives}`} className="text-pervenche hover:underline">
+                  Les afficher
+                </Link>
+              </>
+            )}
+          </p>
+          {archivable > 0 && (
+            <form action={archivePaidOrders}>
+              {ORDER_FILTER_KEYS.map((k) => (
+                <input key={k} type="hidden" name={k} value={filters[k]} />
+              ))}
+              <ConfirmButton
+                className="btn-secondary"
+                message={`Archiver ${archivable > 1 ? `les ${archivable} commandes payées affichées` : "la commande payée affichée"} ? Elles quittent cette liste mais restent comptées dans la production, le tableau de bord et l'export.`}
+              >
+                {archivable > 1 ? `Archiver les ${archivable} commandes payées` : "Archiver la commande payée"}
+              </ConfirmButton>
+            </form>
+          )}
+        </div>
+      )}
 
       <div className="card overflow-x-auto p-0">
         <table className="w-full text-sm">
@@ -122,7 +145,10 @@ export default async function OrdersPage({ searchParams }: PageProps<"/admin/com
                   {o.items.map((i) => `${i.quantity}× ${itemLabel(i)}`).join(", ")}
                 </td>
                 <td className="px-4 py-2 text-right">{formatPrice(o.totalCents)}</td>
-                <td className="px-4 py-2"><StatusBadge status={o.status} /></td>
+                <td className="px-4 py-2">
+                  <StatusBadge status={o.status} />
+                  {o.archivedAt && <> <ArchivedBadge /></>}
+                </td>
                 <td className="px-4 py-2"><PaymentBadge method={o.paymentMethod} status={o.paymentStatus} /></td>
               </tr>
             ))}

@@ -1,6 +1,6 @@
 import "server-only";
 import type { Prisma } from "@/generated/prisma/client";
-import { deliverEmail, sendEmail } from "./email";
+import { deliverEmail, emailConfigured, sendEmail } from "./email";
 import { PAYMENT_LABELS, formatPrice, formatSlot, itemLabel } from "./format";
 import { getSettings, type Settings } from "./settings";
 
@@ -48,7 +48,11 @@ function paymentInstructions(order: FullOrder, s: Settings) {
   if (order.paymentMethod === "STRIPE") return `<p>Votre paiement a bien été reçu. Merci !</p>`;
   if (order.paymentMethod === "CASH")
     return `<p>Vous réglerez <strong>${formatPrice(order.totalCents)}</strong> en espèces lors du retrait.</p>`;
-  return `<p>Merci d'effectuer un virement de <strong>${formatPrice(order.totalCents)}</strong> avant le retrait :</p>
+  return `<p>Merci d'effectuer un virement de <strong>${formatPrice(order.totalCents)}</strong> avant le retrait :</p>${bankDetails(order, s)}`;
+}
+
+function bankDetails(order: FullOrder, s: Settings) {
+  return `
 <p style="background:#fbefe3;padding:12px;border-radius:6px;font-family:monospace">
 Titulaire : ${esc(s.bankHolder)}<br>IBAN : ${esc(s.bankIban)}<br>${s.bankBic ? `BIC : ${esc(s.bankBic)}<br>` : ""}Communication : <strong>${order.reference}</strong></p>`;
 }
@@ -89,6 +93,26 @@ export async function sendOrderCancelled(order: FullOrder) {
   const s = await getSettings();
   const body = `<p>Bonjour ${esc(order.customerName)},</p><p>Votre commande <strong>${order.reference}</strong> a été annulée. N'hésitez pas à nous contacter pour toute question.</p>`;
   await sendEmail(order.email, `Commande ${order.reference} annulée`, layout(s, "Commande annulée", body));
+}
+
+/** Rappel de la veille. Lève l'erreur SMTP pour que l'envoi soit retenté (voir reminders.ts). */
+export async function sendOrderReminder(order: FullOrder) {
+  const s = await getSettings();
+  const payment =
+    order.paymentStatus === "PAID"
+      ? `<p>Votre commande est déjà réglée, il ne vous reste qu'à venir la chercher.</p>`
+      : order.paymentMethod === "CASH"
+        ? `<p>Vous réglerez <strong>${formatPrice(order.totalCents)}</strong> en espèces lors du retrait.</p>`
+        : order.paymentMethod === "TRANSFER"
+          ? `<p>Si ce n'est pas déjà fait, pensez au virement de <strong>${formatPrice(order.totalCents)}</strong> avant le retrait :</p>${bankDetails(order, s)}`
+          : "";
+  const body = `<p>Bonjour ${esc(order.customerName)},</p><p>Petit rappel : votre commande <strong>${order.reference}</strong> est à retirer <strong>demain</strong>.</p>
+${summary(order)}${payment}
+<p><a href="${siteUrl()}/commande/${order.id}" style="color:#5c3122">Voir ma commande</a></p>`;
+  const subject = `Rappel : votre commande ${order.reference} est à retirer demain`;
+  const html = layout(s, "À demain !", body);
+  if (emailConfigured()) await deliverEmail(order.email, subject, html);
+  else await sendEmail(order.email, subject, html);
 }
 
 /** Mail test depuis l'admin : la vraie confirmation de commande, avec une commande fictive. Lève l'erreur SMTP. */

@@ -8,6 +8,8 @@ export const SETTING_DEFAULTS = {
   leadTimeHours: "24",
   conservation: "",
   notifyEmail: "",
+  reminderEnabled: "true",
+  reminderHour: "17",
   bankHolder: "",
   bankIban: "",
   bankBic: "",

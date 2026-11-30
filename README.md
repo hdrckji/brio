@@ -6,18 +6,19 @@ Site de commande en ligne pour une boulangerie : peu de références, **aucune l
 
 **Côté client**
 - Catalogue et panier (conservé dans le navigateur)
-- Choix du point de retrait, puis d'un créneau (avec une capacité limitée par créneau)
+- Choix du créneau dans la liste de tous les créneaux, jour par jour, avec le point de retrait à côté (capacité limitée par créneau)
 - Délai minimum avant retrait (24 h par défaut, modifiable)
 - Paiement par carte (Stripe Checkout), par virement (IBAN et référence affichés) ou en espèces au retrait
-- Page de suivi de commande et emails de confirmation
+- Page de suivi de commande, emails de confirmation et rappel la veille du retrait
 
 **Back-office (`/admin`)**
 - Tableau de bord : retraits du jour et du lendemain, virements en attente
 - Commandes : filtres, recherche, changement de statut (prête, retirée, annulée), paiement reçu, emails au client
+- Archivage des commandes payées (une à une, ou toutes celles affichées) : elles quittent la liste mais restent comptées dans la production, le tableau de bord, l'export et la capacité des créneaux
 - Production : quantités à préparer par jour et par point de retrait (imprimable) et export CSV
 - Produits : création, modification, photo, masquage
 - Points de retrait et créneaux : génération en masse (période, jours, horaires, durée, capacité), puis modification ou fermeture individuelle
-- Paramètres : ouverture ou fermeture des commandes, délai, modes de paiement, IBAN, email de notification
+- Paramètres : ouverture ou fermeture des commandes, délai, modes de paiement, IBAN, email de notification, rappel de la veille (activation et heure d'envoi)
 
 ## Stack
 
@@ -47,6 +48,8 @@ Back-office : http://localhost:3000/admin (mot de passe = `ADMIN_PASSWORD`).
 
 ### Emails
 N'importe quel SMTP fonctionne (Gmail avec un mot de passe d'application, OVH, Brevo, Resend SMTP…). Sans configuration SMTP, les emails sont seulement écrits dans les logs.
+
+Le rappel de la veille est envoyé par le serveur lui-même (`src/instrumentation.ts`, vérification toutes les 10 minutes) : le service doit donc rester allumé en permanence, sans mise en veille. Chaque commande n'est rappelée qu'une fois, et un envoi en échec est retenté au passage suivant.
 
 ## Sécurité
 

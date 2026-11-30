@@ -9,6 +9,7 @@ import { db } from "@/lib/db";
 import { fullOrderInclude, sendOrderCancelled, sendOrderReady, sendTestEmail } from "@/lib/emails";
 import { localToDate } from "@/lib/format";
 import { sniffImageMime } from "@/lib/images";
+import { archivableWhere, readOrderFilters } from "@/lib/order-filters";
 import { markOrderPaidManually } from "@/lib/orders";
 import { clientIp, record, reset, retryAfter, waitLabel } from "@/lib/rate-limit";
 import { saveSettings, SETTING_DEFAULTS, type SettingKey } from "@/lib/settings";
@@ -304,9 +305,30 @@ export async function markPickedUpAndPaid(formData: FormData) {
   revalidatePath(`/admin/commandes/${id}`);
 }
 
+/** Archiver ne fait que ranger la commande hors de la liste : elle reste comptée partout ailleurs. */
+export async function setOrderArchived(formData: FormData) {
+  await requireAdmin();
+  const id = String(formData.get("id"));
+  const archive = formData.get("archived") === "1";
+  await db.order.updateMany({
+    where: archive ? { id, archivedAt: null, paymentStatus: "PAID" } : { id },
+    data: { archivedAt: archive ? new Date() : null },
+  });
+  revalidatePath(`/admin/commandes/${id}`);
+  revalidatePath("/admin/commandes");
+}
+
+/** Archive d'un coup les commandes payées que les filtres de la liste affichent. */
+export async function archivePaidOrders(formData: FormData) {
+  await requireAdmin();
+  const filters = readOrderFilters((k) => formData.get(k));
+  await db.order.updateMany({ where: archivableWhere(filters), data: { archivedAt: new Date() } });
+  revalidatePath("/admin/commandes");
+}
+
 /* ---------- Paramètres ---------- */
 
-const BOOL_KEYS: SettingKey[] = ["shopOpen", "paymentStripe", "paymentTransfer", "paymentCash"];
+const BOOL_KEYS: SettingKey[] = ["shopOpen", "reminderEnabled", "paymentStripe", "paymentTransfer", "paymentCash"];
 
 export async function updateSettings(_prev: FormState, formData: FormData): Promise<FormState> {
   await requireAdmin();
@@ -317,6 +339,9 @@ export async function updateSettings(_prev: FormState, formData: FormData): Prom
   }
   const lead = Number(values.leadTimeHours);
   if (!Number.isFinite(lead) || lead < 0) return { error: "Délai minimum invalide." };
+  const reminderHour = Number(values.reminderHour);
+  if (!Number.isInteger(reminderHour) || reminderHour < 0 || reminderHour > 23)
+    return { error: "Heure du rappel invalide : un nombre entier entre 0 et 23." };
   if (!values.shopName) return { error: "Le nom de la boutique est obligatoire." };
   await saveSettings(values);
   revalidatePath("/", "layout");

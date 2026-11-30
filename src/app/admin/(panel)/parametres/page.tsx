@@ -62,6 +62,15 @@ export default async function SettingsPage() {
             <label className="label" htmlFor="notifyEmail">Recevoir les nouvelles commandes à</label>
             <input className="input" id="notifyEmail" name="notifyEmail" type="email" defaultValue={s.notifyEmail} placeholder="commandes@exemple.fr" />
           </div>
+          <Check name="reminderEnabled" label="Envoyer un rappel au client la veille du retrait" checked={s.reminderEnabled === "true"} />
+          <div className="w-64">
+            <label className="label" htmlFor="reminderHour">Heure d&apos;envoi du rappel (0 à 23)</label>
+            <input className="input" id="reminderHour" name="reminderHour" type="number" min={0} max={23} step={1} defaultValue={s.reminderHour} />
+          </div>
+          <p className="text-xs text-chocolat/75">
+            Le rappel reprend le récapitulatif, le lieu et le créneau, et ce qu&apos;il reste à payer. Il ne part pas pour une commande passée le
+            jour même de l&apos;envoi : sa confirmation vient d&apos;arriver.
+          </p>
           {!smtpReady && (
             <p className="rounded-md bg-orange-50 p-3 text-sm text-orange-800">
               L&apos;envoi d&apos;emails n&apos;est pas configuré (variables SMTP_* manquantes) : aucun email ne part pour l&apos;instant.

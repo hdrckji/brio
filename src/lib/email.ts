@@ -17,6 +17,10 @@ function getTransporter() {
   return transporter;
 }
 
+export function emailConfigured() {
+  return Boolean(process.env.SMTP_HOST);
+}
+
 /** Envoie un email et laisse remonter l'erreur SMTP (utilisé par le mail test de l'admin). */
 export async function deliverEmail(to: string, subject: string, html: string) {
   const t = getTransporter();

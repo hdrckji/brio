@@ -1,11 +1,11 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ConfirmButton, SubmitButton } from "@/components/action-form";
-import { PaymentBadge, StatusBadge } from "@/components/badges";
+import { ArchivedBadge, PaymentBadge, StatusBadge } from "@/components/badges";
 import { db } from "@/lib/db";
 import { fullOrderInclude } from "@/lib/emails";
 import { PAYMENT_LABELS, formatDateTime, formatPrice, formatSlot, itemLabel } from "@/lib/format";
-import { markPaid, markPickedUpAndPaid, setOrderStatus } from "../../../actions";
+import { markPaid, markPickedUpAndPaid, setOrderArchived, setOrderStatus } from "../../../actions";
 import { requireAdmin } from "@/lib/auth";
 
 export default async function OrderDetail({ params }: PageProps<"/admin/commandes/[id]">) {
@@ -23,6 +23,7 @@ export default async function OrderDetail({ params }: PageProps<"/admin/commande
         <h1 className="text-4xl font-bold">{order.reference}</h1>
         <StatusBadge status={order.status} />
         <PaymentBadge method={order.paymentMethod} status={order.paymentStatus} />
+        {order.archivedAt && <ArchivedBadge />}
       </div>
 
       <div className="grid gap-6 lg:grid-cols-[1fr_320px]">
@@ -43,6 +44,9 @@ export default async function OrderDetail({ params }: PageProps<"/admin/commande
               <h2 className="mb-1 mt-3 font-semibold">Paiement</h2>
               <div>{PAYMENT_LABELS[order.paymentMethod]}</div>
               <div className="text-xs text-chocolat/75">Commande passée le {formatDateTime(order.createdAt)}</div>
+              {order.reminderSentAt && (
+                <div className="text-xs text-chocolat/75">Rappel de la veille envoyé le {formatDateTime(order.reminderSentAt)}</div>
+              )}
             </div>
           </section>
 
@@ -118,6 +122,18 @@ export default async function OrderDetail({ params }: PageProps<"/admin/commande
               {order.paymentStatus === "PAID" && order.paymentMethod === "STRIPE" && (
                 <p className="text-xs text-chocolat/75">Pensez à rembourser le client depuis le tableau de bord Stripe.</p>
               )}
+            </form>
+          )}
+          {(order.archivedAt || order.paymentStatus === "PAID") && (
+            <form action={setOrderArchived} className="space-y-2 border-t border-chocolat/10 pt-4">
+              <input type="hidden" name="id" value={order.id} />
+              <input type="hidden" name="archived" value={order.archivedAt ? "0" : "1"} />
+              <SubmitButton className="btn-secondary w-full">{order.archivedAt ? "Désarchiver" : "Archiver"}</SubmitButton>
+              <p className="text-xs text-chocolat/75">
+                {order.archivedAt
+                  ? `Archivée le ${formatDateTime(order.archivedAt)} : masquée de la liste des commandes.`
+                  : "Range la commande hors de la liste. Elle reste comptée dans la production, le tableau de bord et l'export."}
+              </p>
             </form>
           )}
           {order.status === "CANCELLED" && (
