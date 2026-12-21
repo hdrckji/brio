@@ -3,9 +3,10 @@ import type { Prisma } from "@/generated/prisma/client";
 import { ConfirmButton } from "@/components/action-form";
 import { ArchivedBadge, PaymentBadge, StatusBadge } from "@/components/badges";
 import { db } from "@/lib/db";
-import { ORDER_STATUS_LABELS, formatDateTime, formatPrice, itemLabel } from "@/lib/format";
+import { ORDER_STATUS_LABELS, dayKey, formatDate, formatPrice, formatTime, itemLabel } from "@/lib/format";
 import { ORDER_FILTER_KEYS, archivableWhere, archiveScope, orderWhere, readOrderFilters } from "@/lib/order-filters";
 import { releaseAbandonedOrders } from "@/lib/orders";
+import { summarizePreparations } from "@/lib/preparations";
 import { requireAdmin } from "@/lib/auth";
 import { archivePaidOrders } from "../../actions";
 
@@ -33,6 +34,19 @@ export default async function OrdersPage({ searchParams }: PageProps<"/admin/com
   ]);
   const withArchives = new URLSearchParams(Object.entries({ ...filters, archives: "ALL" }).filter(([, v]) => v)).toString();
   const printQuery = new URLSearchParams(Object.entries(filters).filter(([, v]) => v)).toString();
+  const dayPrintQuery = (jour: string) => new URLSearchParams(Object.entries({ ...filters, jour }).filter(([, v]) => v)).toString();
+
+  // Commandes regroupées par jour de retrait : aujourd'hui et les jours à venir d'abord, puis les jours passés (du plus récent au plus ancien).
+  const today = dayKey(new Date());
+  const byDay = new Map<string, { label: string; orders: typeof orders }>();
+  for (const o of orders) {
+    const key = dayKey(o.pickupSlot.startsAt);
+    if (!byDay.has(key)) byDay.set(key, { label: formatDate(o.pickupSlot.startsAt), orders: [] });
+    byDay.get(key)!.orders.push(o);
+  }
+  const days = [...byDay.entries()]
+    .map(([key, d]) => ({ key, ...d, preparations: summarizePreparations(d.orders) }))
+    .sort((a, b) => (a.key >= today && b.key >= today ? a.key.localeCompare(b.key) : b.key.localeCompare(a.key)));
 
   return (
     <div className="space-y-4">
@@ -119,50 +133,72 @@ export default async function OrdersPage({ searchParams }: PageProps<"/admin/com
         </div>
       )}
 
-      <div className="card overflow-x-auto p-0">
-        <table className="w-full text-sm">
-          <thead className="bg-creme text-left text-chocolat/70">
-            <tr>
-              <th className="px-4 py-2">Réf.</th>
-              <th className="px-4 py-2">Client</th>
-              <th className="px-4 py-2">Retrait</th>
-              <th className="px-4 py-2">Articles</th>
-              <th className="px-4 py-2 text-right">Total</th>
-              <th className="px-4 py-2">Statut</th>
-              <th className="px-4 py-2">Paiement</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-chocolat/10">
-            {orders.length === 0 && (
-              <tr><td colSpan={7} className="px-4 py-6 text-center text-chocolat/75">Aucune commande.</td></tr>
-            )}
-            {orders.map((o) => (
-              <tr key={o.id} className="hover:bg-creme/50">
-                <td className="px-4 py-2 font-semibold">
-                  <Link href={`/admin/commandes/${o.id}`} className="text-pervenche hover:underline">{o.reference}</Link>
-                </td>
-                <td className="px-4 py-2">
-                  <div>{o.customerName}</div>
-                  <div className="text-xs text-chocolat/75">{o.phone}</div>
-                </td>
-                <td className="px-4 py-2">
-                  <div>{formatDateTime(o.pickupSlot.startsAt)}</div>
-                  <div className="text-xs text-chocolat/75">{o.pickupSlot.pickupPoint.name}</div>
-                </td>
-                <td className="px-4 py-2 text-xs">
-                  {o.items.map((i) => `${i.quantity}× ${itemLabel(i)}`).join(", ")}
-                </td>
-                <td className="px-4 py-2 text-right">{formatPrice(o.totalCents)}</td>
-                <td className="px-4 py-2">
-                  <StatusBadge status={o.status} />
-                  {o.archivedAt && <> <ArchivedBadge /></>}
-                </td>
-                <td className="px-4 py-2"><PaymentBadge method={o.paymentMethod} status={o.paymentStatus} /></td>
-              </tr>
+      {orders.length === 0 && <p className="card py-6 text-center text-sm text-chocolat/75">Aucune commande.</p>}
+      {orders.length === 500 && (
+        <p className="text-sm font-semibold">Seules les 500 premières commandes sont affichées : affinez les filtres (par jour, par exemple).</p>
+      )}
+
+      {days.map((d, i) => (
+        <section key={d.key} className="space-y-2">
+          {d.key < today && (i === 0 || days[i - 1].key >= today) && (
+            <h2 className="border-t border-chocolat/20 pt-5 font-display text-2xl text-chocolat/75">Retraits passés</h2>
+          )}
+          <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 pt-2">
+            <h2 className="font-display text-3xl leading-none first-letter:uppercase">{d.label}</h2>
+            {d.key === today && <span className="rounded-full bg-pervenche px-2.5 py-0.5 text-xs font-semibold text-white">Aujourd&apos;hui</span>}
+            <span className="text-sm text-chocolat/75">
+              {d.orders.length} commande{d.orders.length > 1 ? "s" : ""}
+            </span>
+            <Link href={`/admin/commandes/imprimer?${dayPrintQuery(d.key)}`} className="ml-auto text-sm text-pervenche hover:underline">
+              Imprimer ce jour
+            </Link>
+          </div>
+          {d.preparations.length > 0 && (
+            <p className="flex flex-wrap gap-x-4 gap-y-0.5 text-sm">
+              <span className="font-semibold">À préparer :</span>
+              {d.preparations.map((p) => (
+                <span key={p.label}>
+                  <span className="font-semibold tabular-nums">{p.quantity} ×</span> {p.label}
+                </span>
+              ))}
+            </p>
+          )}
+          <ul className="card divide-y divide-chocolat/10 p-0 text-sm">
+            {d.orders.map((o) => (
+              <li key={o.id}>
+                {/* Toute la ligne ouvre la commande. */}
+                <Link
+                  href={`/admin/commandes/${o.id}`}
+                  className="grid grid-cols-[1fr_auto] items-center gap-x-4 gap-y-1 px-4 py-3 hover:bg-creme/60 focus-visible:bg-creme/60 lg:grid-cols-[8.5rem_14rem_minmax(0,1fr)_5.5rem_15rem_1rem]"
+                >
+                  <div className="order-1">
+                    <div className="font-semibold tabular-nums">
+                      {formatTime(o.pickupSlot.startsAt)} – {formatTime(o.pickupSlot.endsAt)}
+                    </div>
+                    <div className="text-xs text-chocolat/75">{o.pickupSlot.pickupPoint.name}</div>
+                  </div>
+                  <div className="order-3 col-span-2 lg:order-2 lg:col-span-1">
+                    <div className="font-medium">{o.customerName}</div>
+                    <div className="text-xs text-chocolat/75">
+                      <span className="font-semibold text-pervenche">{o.reference}</span> · {o.phone}
+                    </div>
+                  </div>
+                  <div className="order-4 col-span-2 lg:order-3 lg:col-span-1">{o.items.map((i) => `${i.quantity} × ${itemLabel(i)}`).join(", ")}</div>
+                  <div className="order-2 text-right font-medium tabular-nums lg:order-4">{formatPrice(o.totalCents)}</div>
+                  <div className="order-5 col-span-2 flex flex-wrap gap-1 lg:col-span-1 lg:justify-end">
+                    <StatusBadge status={o.status} />
+                    <PaymentBadge method={o.paymentMethod} status={o.paymentStatus} />
+                    {o.archivedAt && <ArchivedBadge />}
+                  </div>
+                  <div className="order-6 hidden text-lg text-chocolat/50 lg:block" aria-hidden>
+                    ›
+                  </div>
+                </Link>
+              </li>
             ))}
-          </tbody>
-        </table>
-      </div>
+          </ul>
+        </section>
+      ))}
     </div>
   );
 }
