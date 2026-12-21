@@ -1,21 +1,11 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { ActionForm, ConfirmButton, SubmitButton } from "@/components/action-form";
+import { ActionForm, ConfirmButton } from "@/components/action-form";
 import { db } from "@/lib/db";
-import { dayKey, formatDate, formatTime } from "@/lib/format";
-import { deleteAllSlots, deletePickupPoint, deleteSlot, generateSlots, updateSlot } from "../../../actions";
+import { deleteAllSlots, deletePickupPoint } from "../../../actions";
 import { PointForm } from "../point-form";
+import { PointSlots } from "../point-slots";
 import { requireAdmin } from "@/lib/auth";
-
-const WEEKDAYS = [
-  { v: 1, l: "Lun" },
-  { v: 2, l: "Mar" },
-  { v: 3, l: "Mer" },
-  { v: 4, l: "Jeu" },
-  { v: 5, l: "Ven" },
-  { v: 6, l: "Sam" },
-  { v: 0, l: "Dim" },
-];
 
 export default async function PointPage({ params, searchParams }: PageProps<"/admin/points/[id]">) {
   await requireAdmin();
@@ -36,122 +26,23 @@ export default async function PointPage({ params, searchParams }: PageProps<"/ad
   // Tous les créneaux du point, y compris les passés masqués dans la liste.
   const totalSlots = await db.pickupSlot.count({ where: { pickupPointId: id } });
 
-  const byDay = new Map<string, { label: string; slots: typeof point.slots }>();
-  for (const s of point.slots) {
-    const k = dayKey(s.startsAt);
-    if (!byDay.has(k)) byDay.set(k, { label: formatDate(s.startsAt), slots: [] });
-    byDay.get(k)!.slots.push(s);
-  }
-  const today = dayKey(new Date());
-
   return (
     <div className="space-y-6">
-      <Link href="/admin/points" className="text-sm text-chocolat/75 hover:text-chocolat">Tous les points de retrait</Link>
+      <Link href="/admin/points" className="text-sm text-chocolat/75 hover:text-chocolat">Points de retrait et créneaux</Link>
       <h1 className="font-display text-5xl leading-none">{point.name}</h1>
 
       <PointForm point={point} />
 
       <section className="space-y-3">
-        <h2 className="font-display text-2xl">Ajouter des créneaux</h2>
-        <ActionForm action={generateSlots} className="card space-y-4 text-sm">
-          <input type="hidden" name="pickupPointId" value={point.id} />
-          <p className="text-chocolat/75">
-            Génère des créneaux réguliers sur une période. Ex. : du 20 au 24 décembre, de 08:00 à 12:00, créneaux de 30 min, 10 commandes max par créneau.
-          </p>
-          <div className="grid gap-4 sm:grid-cols-3">
-            <div>
-              <label className="label">Du</label>
-              <input className="input" type="date" name="fromDay" required defaultValue={today} />
-            </div>
-            <div>
-              <label className="label">Au</label>
-              <input className="input" type="date" name="toDay" required defaultValue={today} />
-            </div>
-            <div>
-              <label className="label">Jours</label>
-              <div className="flex flex-wrap gap-2 pt-2">
-                {WEEKDAYS.map((d) => (
-                  <label key={d.v} className="flex items-center gap-1">
-                    <input type="checkbox" name="weekdays" value={d.v} defaultChecked className="accent-pervenche" />
-                    {d.l}
-                  </label>
-                ))}
-              </div>
-            </div>
-            <div>
-              <label className="label">De</label>
-              <input className="input" type="time" name="startTime" required defaultValue="08:00" />
-            </div>
-            <div>
-              <label className="label">À</label>
-              <input className="input" type="time" name="endTime" required defaultValue="12:00" />
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label className="label">Durée (min)</label>
-                <input className="input" type="number" name="duration" min={5} required defaultValue={30} />
-              </div>
-              <div>
-                <label className="label">Max commandes</label>
-                <input className="input" type="number" name="capacity" min={1} required defaultValue={10} />
-              </div>
-            </div>
-          </div>
-          <SubmitButton>Générer les créneaux</SubmitButton>
-        </ActionForm>
-      </section>
-
-      <section className="space-y-3">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="font-display text-2xl">Créneaux</h2>
           <Link href={showPast ? `/admin/points/${id}` : `/admin/points/${id}?passes=1`} className="text-sm text-pervenche hover:underline">
-            {showPast ? "Masquer les créneaux passés" : "Afficher les créneaux passés"}
+            {showPast ? "Masquer les créneaux passés" : "Afficher aussi les créneaux passés"}
           </Link>
         </div>
-        {byDay.size === 0 && <p className="card text-sm text-chocolat/75">Aucun créneau.</p>}
-        {[...byDay.entries()].map(([k, d]) => (
-          <div key={k} className="card p-0">
-            <div className="border-b border-chocolat/10 px-4 py-2 font-medium first-letter:uppercase">{d.label}</div>
-            <table className="w-full text-sm">
-              <tbody className="divide-y divide-chocolat/10">
-                {d.slots.map((s) => (
-                  <tr key={s.id} className={s.active ? "" : "text-chocolat/55"}>
-                    <td className="px-4 py-2 tabular-nums">
-                      {formatTime(s.startsAt)} – {formatTime(s.endsAt)}
-                    </td>
-                    <td className="px-4 py-2">
-                      <span className={s._count.orders >= s.capacity ? "font-semibold text-pervenche" : ""}>
-                        {s._count.orders} / {s.capacity}
-                      </span>{" "}
-                      réservé(s)
-                    </td>
-                    <td className="px-4 py-2">
-                      <form key={`${s.capacity}-${s.active}`} action={updateSlot} className="flex items-center gap-2">
-                        <input type="hidden" name="id" value={s.id} />
-                        <input className="input w-20 py-1" type="number" name="capacity" min={0} defaultValue={s.capacity} aria-label="Capacité" />
-                        <label className="flex items-center gap-1">
-                          <input type="checkbox" name="active" defaultChecked={s.active} className="accent-pervenche" /> Ouvert
-                        </label>
-                        <SubmitButton className="btn-secondary py-1">OK</SubmitButton>
-                      </form>
-                    </td>
-                    <td className="px-4 py-2 text-right">
-                      <form action={deleteSlot}>
-                        <input type="hidden" name="id" value={s.id} />
-                        <ConfirmButton
-                          message={s._count.orders > 0 ? "Ce créneau a des commandes : il sera fermé, pas supprimé. Continuer ?" : "Supprimer ce créneau ?"}
-                          className="text-xs text-red-700 hover:underline"
-                        >
-                          Supprimer
-                        </ConfirmButton>
-                      </form>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        ))}
+        <div className="card p-0">
+          <PointSlots pointId={point.id} slots={point.slots.map((s) => ({ ...s, orders: s._count.orders }))} emptyText="Aucun créneau." />
+        </div>
         {/* Le formulaire reste affiché une fois tout supprimé, pour garder le message de résultat. */}
         <ActionForm action={deleteAllSlots} className="space-y-3">
           <input type="hidden" name="pickupPointId" value={point.id} />

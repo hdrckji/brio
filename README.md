@@ -18,7 +18,7 @@ Site de commande en ligne pour une boulangerie : peu de références, **aucune l
 - Archivage des commandes payées (une à une, ou toutes celles affichées) : elles quittent la liste mais restent comptées dans la production, le tableau de bord, l'export et la capacité des créneaux
 - Production : quantités à préparer par jour et par point de retrait (imprimable) et export CSV
 - Produits : création, modification, photo, masquage
-- Points de retrait et créneaux : génération en masse (période, jours, horaires, durée, capacité), puis modification ou fermeture individuelle
+- Points de retrait et créneaux sur une seule page : sous chaque point, on choisit un ou plusieurs jours et l'horaire habituel est déjà rempli (un créneau par jour, ou la plage découpée en créneaux réguliers) ; « Retirer » enlève un créneau en un clic (fermé plutôt que supprimé s'il a des commandes), le nombre de commandes max se modifie directement dans la liste
 - Paramètres : ouverture ou fermeture des commandes, délai, modes de paiement, IBAN, email de notification, rappel de la veille (activation et heure d'envoi)
 
 ## Stack

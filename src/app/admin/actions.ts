@@ -7,11 +7,11 @@ import type { OrderStatus } from "@/generated/prisma/client";
 import { checkPassword, createSession, destroySession, requireAdmin } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { fullOrderInclude, sendOrderCancelled, sendOrderReady, sendTestEmail } from "@/lib/emails";
-import { localToDate } from "@/lib/format";
 import { sniffImageMime } from "@/lib/images";
 import { archivableWhere, readOrderFilters } from "@/lib/order-filters";
 import { markOrderPaidManually } from "@/lib/orders";
 import { clientIp, record, reset, retryAfter, waitLabel } from "@/lib/rate-limit";
+import { addSlots, removeSlot, SlotError } from "@/lib/slots";
 import { saveSettings, SETTING_DEFAULTS, type SettingKey } from "@/lib/settings";
 
 export type FormState = { error?: string; ok?: string } | null;
@@ -159,11 +159,13 @@ export async function savePickupPoint(_prev: FormState, formData: FormData): Pro
   if (!data.name || !data.address) return { error: "Nom et adresse sont obligatoires." };
   if (id) {
     await db.pickupPoint.update({ where: { id }, data });
-    revalidatePath(`/admin/points/${id}`);
+    revalidatePath("/admin/points", "layout");
     return { ok: "Point de retrait enregistré." };
   }
-  const created = await db.pickupPoint.create({ data });
-  redirect(`/admin/points/${created.id}`);
+  await db.pickupPoint.create({ data });
+  // Retour à la liste, où l'on ajoute directement ses créneaux.
+  revalidatePath("/admin/points", "layout");
+  redirect("/admin/points");
 }
 
 export async function deletePickupPoint(formData: FormData) {
@@ -179,86 +181,58 @@ export async function deletePickupPoint(formData: FormData) {
   redirect("/admin/points");
 }
 
-const slotGenSchema = z.object({
-  pickupPointId: z.string().min(1),
-  fromDay: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Date de début invalide."),
-  toDay: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Date de fin invalide."),
-  startTime: z.string().regex(/^\d{2}:\d{2}$/, "Heure de début invalide."),
-  endTime: z.string().regex(/^\d{2}:\d{2}$/, "Heure de fin invalide."),
-  duration: z.coerce.number().int().min(5, "Durée minimum : 5 minutes.").max(24 * 60),
-  capacity: z.coerce.number().int().min(1, "Capacité minimum : 1."),
-  weekdays: z.array(z.coerce.number().int().min(0).max(6)).min(1, "Choisissez au moins un jour."),
-});
+const plural = (n: number, one: string, many: string) => `${n} ${n > 1 ? many : one}`;
 
-export async function generateSlots(_prev: FormState, formData: FormData): Promise<FormState> {
+/** Ajoute un créneau par jour choisi (ou plusieurs, si la plage est découpée). */
+export async function addSlotsAction(_prev: FormState, formData: FormData): Promise<FormState> {
   await requireAdmin();
-  const parsed = slotGenSchema.safeParse({
-    pickupPointId: formData.get("pickupPointId"),
-    fromDay: formData.get("fromDay"),
-    toDay: formData.get("toDay") || formData.get("fromDay"),
-    startTime: formData.get("startTime"),
-    endTime: formData.get("endTime"),
-    duration: formData.get("duration"),
-    capacity: formData.get("capacity"),
-    weekdays: formData.getAll("weekdays"),
-  });
-  if (!parsed.success) return { error: parsed.error.issues[0]?.message };
-  const v = parsed.data;
-  if (v.toDay < v.fromDay) return { error: "La date de fin est avant la date de début." };
-  if (v.endTime <= v.startTime) return { error: "L'heure de fin doit être après l'heure de début." };
-
-  const slots: { pickupPointId: string; startsAt: Date; endsAt: Date; capacity: number }[] = [];
-  const day = new Date(`${v.fromDay}T12:00:00Z`);
-  const last = new Date(`${v.toDay}T12:00:00Z`);
-  const toMin = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3));
-  const fmt = (m: number) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
-
-  for (; day <= last; day.setUTCDate(day.getUTCDate() + 1)) {
-    if (!v.weekdays.includes(day.getUTCDay())) continue;
-    const d = day.toISOString().slice(0, 10);
-    for (let m = toMin(v.startTime); m + v.duration <= toMin(v.endTime); m += v.duration) {
-      slots.push({
-        pickupPointId: v.pickupPointId,
-        startsAt: localToDate(d, fmt(m)),
-        endsAt: localToDate(d, fmt(m + v.duration)),
-        capacity: v.capacity,
-      });
-    }
-    if (slots.length > 2000) return { error: "Trop de créneaux d'un coup (max 2000)." };
+  const pickupPointId = String(formData.get("pickupPointId") ?? "");
+  if (!pickupPointId) return { error: "Point de retrait manquant." };
+  const split = String(formData.get("splitMinutes") ?? "").trim();
+  try {
+    const r = await addSlots(
+      pickupPointId,
+      {
+        days: formData.getAll("days").map(String),
+        startTime: String(formData.get("startTime") ?? ""),
+        endTime: String(formData.get("endTime") ?? ""),
+        splitMinutes: split ? Number(split) : null,
+      },
+      Number(formData.get("capacity") || 10),
+    );
+    revalidatePath("/admin/points", "layout");
+    const parts = [
+      r.created > 0 && `${plural(r.created, "créneau ajouté", "créneaux ajoutés")}`,
+      r.reopened > 0 && `${plural(r.reopened, "créneau rouvert", "créneaux rouverts")}`,
+      r.alreadyThere > 0 && `${plural(r.alreadyThere, "existait déjà", "existaient déjà")}`,
+    ].filter(Boolean);
+    return { ok: `${parts.join(", ")}.` };
+  } catch (err) {
+    if (err instanceof SlotError) return { error: err.message };
+    throw err;
   }
-  if (slots.length === 0) return { error: "Aucun créneau généré avec ces paramètres." };
-
-  // Évite les doublons exacts déjà existants
-  const existing = await db.pickupSlot.findMany({
-    where: { pickupPointId: v.pickupPointId, startsAt: { in: slots.map((s) => s.startsAt) } },
-    select: { startsAt: true },
-  });
-  const taken = new Set(existing.map((e) => e.startsAt.getTime()));
-  const fresh = slots.filter((s) => !taken.has(s.startsAt.getTime()));
-  await db.pickupSlot.createMany({ data: fresh });
-  revalidatePath(`/admin/points/${v.pickupPointId}`);
-  return { ok: `${fresh.length} créneau(x) créé(s)${fresh.length < slots.length ? `, ${slots.length - fresh.length} doublon(s) ignoré(s)` : ""}.` };
 }
 
-export async function updateSlot(formData: FormData) {
+export async function removeSlotAction(formData: FormData) {
   await requireAdmin();
-  const id = String(formData.get("id"));
-  const capacity = Number(formData.get("capacity"));
-  const active = formData.get("active") === "on";
-  const slot = await db.pickupSlot.update({
-    where: { id },
-    data: { ...(Number.isInteger(capacity) && capacity >= 0 ? { capacity } : {}), active },
-  });
-  revalidatePath(`/admin/points/${slot.pickupPointId}`);
+  await removeSlot(String(formData.get("id")));
+  revalidatePath("/admin/points", "layout");
 }
 
-export async function deleteSlot(formData: FormData) {
+export async function reopenSlot(formData: FormData) {
   await requireAdmin();
-  const id = String(formData.get("id"));
-  const slot = await db.pickupSlot.findUniqueOrThrow({ where: { id }, include: { _count: { select: { orders: true } } } });
-  if (slot._count.orders > 0) await db.pickupSlot.update({ where: { id }, data: { active: false } });
-  else await db.pickupSlot.delete({ where: { id } });
-  revalidatePath(`/admin/points/${slot.pickupPointId}`);
+  await db.pickupSlot.updateMany({ where: { id: String(formData.get("id")) }, data: { active: true } });
+  revalidatePath("/admin/points", "layout");
+}
+
+/** Appelée directement depuis le champ « commandes max » d'un créneau. */
+export async function setSlotCapacity(id: string, capacity: number): Promise<FormState> {
+  await requireAdmin();
+  if (typeof id !== "string" || !Number.isInteger(capacity) || capacity < 1 || capacity > 10_000)
+    return { error: "Nombre invalide : 1 au minimum." };
+  await db.pickupSlot.updateMany({ where: { id }, data: { capacity } });
+  revalidatePath("/admin/points", "layout");
+  return { ok: "Enregistré." };
 }
 
 export async function deleteAllSlots(_prev: FormState, formData: FormData): Promise<FormState> {
@@ -271,7 +245,7 @@ export async function deleteAllSlots(_prev: FormState, formData: FormData): Prom
     db.pickupSlot.updateMany({ where: { pickupPointId }, data: { active: false } }),
     db.pickupSlot.count({ where: { pickupPointId } }),
   ]);
-  revalidatePath(`/admin/points/${pickupPointId}`);
+  revalidatePath("/admin/points", "layout");
   return {
     ok: `${deleted.count} créneau(x) supprimé(s).${kept > 0 ? ` ${kept} créneau(x) avec des commandes conservé(s) et fermé(s).` : ""}`,
   };
