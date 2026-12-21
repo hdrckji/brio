@@ -14,6 +14,7 @@ Site de commande en ligne pour une boulangerie : peu de références, **aucune l
 **Back-office (`/admin`)**
 - Tableau de bord : retraits du jour et du lendemain, virements en attente
 - Commandes : filtres, recherche, changement de statut (prête, retirée, annulée), paiement reçu, emails au client
+- Impression des commandes : feuille par jour et par point de retrait (créneau, client, articles, reste à encaisser, case à cocher), pour les commandes affichées par les filtres ou pour une seule commande
 - Archivage des commandes payées (une à une, ou toutes celles affichées) : elles quittent la liste mais restent comptées dans la production, le tableau de bord, l'export et la capacité des créneaux
 - Production : quantités à préparer par jour et par point de retrait (imprimable) et export CSV
 - Produits : création, modification, photo, masquage

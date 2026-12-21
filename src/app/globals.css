@@ -27,6 +27,16 @@ body {
   outline-offset: 2px;
 }
 
+/* Impression (feuilles de l'admin) : fond blanc, marges de page raisonnables */
+@media print {
+  body {
+    background: #fff;
+  }
+}
+@page {
+  margin: 12mm;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

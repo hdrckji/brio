@@ -24,6 +24,9 @@ export default async function OrderDetail({ params }: PageProps<"/admin/commande
         <StatusBadge status={order.status} />
         <PaymentBadge method={order.paymentMethod} status={order.paymentStatus} />
         {order.archivedAt && <ArchivedBadge />}
+        <Link href={`/admin/commandes/imprimer?id=${order.id}`} className="btn-secondary ml-auto">
+          Imprimer
+        </Link>
       </div>
 
       <div className="grid gap-6 lg:grid-cols-[1fr_320px]">

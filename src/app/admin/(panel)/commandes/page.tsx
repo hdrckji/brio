@@ -32,10 +32,18 @@ export default async function OrdersPage({ searchParams }: PageProps<"/admin/com
     scope === "archived" ? 0 : db.order.count({ where: archivableWhere(filters) }),
   ]);
   const withArchives = new URLSearchParams(Object.entries({ ...filters, archives: "ALL" }).filter(([, v]) => v)).toString();
+  const printQuery = new URLSearchParams(Object.entries(filters).filter(([, v]) => v)).toString();
 
   return (
     <div className="space-y-4">
-      <h1 className="font-display text-5xl leading-none">Commandes</h1>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="font-display text-5xl leading-none">Commandes</h1>
+        {orders.length > 0 && (
+          <Link href={`/admin/commandes/imprimer${printQuery ? `?${printQuery}` : ""}`} className="btn-secondary">
+            Imprimer {orders.length > 1 ? `ces ${orders.length} commandes` : "cette commande"}
+          </Link>
+        )}
+      </div>
       <form className="card flex flex-wrap items-end gap-3 text-sm">
         <div>
           <label className="label">Recherche</label>
